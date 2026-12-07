@@ -24,13 +24,18 @@ export function withStringLimit(limit: number, fn: () => void) {
 // The URL parser of WTF writes at most `limit` characters for one URL while `fn` runs: `limit` stands in for
 // 2 ** 31 - 1. The parser holds 256 characters without an allocation, so a lower limit has no effect. The limit is
 // process-wide.
-export function withURLParserLimit(limit: number, fn: () => void) {
+export function withURLParserLimit(limit: number, fn: () => void | Promise<void>) {
+  const restore = () => setURLParserOutputLimitForTesting(2 ** 31 - 1);
   setURLParserOutputLimitForTesting(limit);
+  let result: void | Promise<void>;
   try {
-    fn();
-  } finally {
-    setURLParserOutputLimitForTesting(2 ** 31 - 1);
+    result = fn();
+  } catch (error) {
+    restore();
+    throw error;
   }
+  if (result instanceof Promise) return result.finally(restore);
+  restore();
 }
 
 // The error, or the length of what was returned. Never the value: under the limit the test runner cannot print it.

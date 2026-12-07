@@ -1055,7 +1055,18 @@ describe("a URL that the parser makes too long for a string", () => {
         href: outcome(() => void (url.href = "http://a/?" + tooLong)),
         search: outcome(() => void (url.search = tooLong)),
         hash: outcome(() => void (url.hash = tooLong)),
-      }).toEqual({ href: outOfMemory, search: outOfMemory, hash: outOfMemory });
+        // The parser writes three characters for a space in a path, and lowercases a host.
+        pathname: outcome(() => void (url.pathname = repeated(400, " "))),
+        host: outcome(() => void (url.host = repeated(1200, "A") + ":81")),
+        hostname: outcome(() => void (url.hostname = repeated(1200, "A"))),
+      }).toEqual({
+        href: outOfMemory,
+        search: outOfMemory,
+        hash: outOfMemory,
+        pathname: outOfMemory,
+        host: outOfMemory,
+        hostname: outOfMemory,
+      });
     });
     expect({ href: url.href, pairs: [...params] }).toEqual({ href: "http://u:p@h:8/p?x=1#f", pairs: [["x", "1"]] });
   });
@@ -1067,19 +1078,37 @@ describe("a URL that the parser makes too long for a string", () => {
     });
   });
 
-  // The process commits 3 GB. Windows commits the memory of each step of the buffer, which is more.
-  test.skipIf(cannotReachRealLimit || (isWindows && cannotHoldLongestString))(
-    "the constructor throws a RangeError at the real limit",
-    async () => {
-      expect(
-        await runAtTheRealLimit(`
+  test("a data: module with a query that is too long has no import.meta", async () => {
+    // Bun makes a file URL from the specifier of the module for import.meta, and the query of that URL is too long.
+    const specifier = "data:text/javascript,export default import.meta.url;//?" + tooLong;
+    await withURLParserLimit(limit, async () => {
+      const result = await import(specifier).then(
+        module => module.default.length,
+        error => ({ name: error.name, message: error.message }),
+      );
+      expect(result).toEqual(outOfMemory);
+    });
+  });
+
+  test("new Worker() throws a RangeError", () => {
+    withURLParserLimit(limit, () => {
+      expect({
+        url: outcome(() => void new Worker("file:///worker.js?" + tooLong)),
+        preload: outcome(() => void new Worker("file:///worker.js", { preload: ["file:///preload.js?" + tooLong] })),
+      }).toEqual({ url: outOfMemory, preload: outOfMemory });
+    });
+  });
+
+  // The process commits 5 GB: the buffer of the parser grows by half, and the allocator keeps the blocks for a while.
+  test.skipIf(cannotHoldLongestString)("the constructor throws a RangeError at the real limit", async () => {
+    expect(
+      await runAtTheRealLimit(`
           // Each U+4E2D is nine characters in a URL.
           const query = Buffer.alloc(2 * 240e6, String.fromCharCode(0x4e2d), "utf16le").toString("utf16le");
           console.log(outcome(() => new URL("http://a/?" + query)));
         `),
-      ).toEqual({ stdout: "RangeError: Out of memory\n", stderr: "", exitCode: 0, signalCode: null });
-    },
-  );
+    ).toEqual({ stdout: "RangeError: Out of memory\n", stderr: "", exitCode: 0, signalCode: null });
+  });
 });
 
 describe("object URL prefix check", () => {

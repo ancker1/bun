@@ -1,7 +1,13 @@
 import { fileURLToPath, pathToFileURL } from "bun";
 import { describe, expect, it } from "bun:test";
 import { bunEnv, bunExe, isWindows } from "harness";
-import { cannotHoldGigabyteString, cannotReachRealLimit, withURLParserLimit } from "../../web/url/string-limit";
+import {
+  cannotHoldGigabyteString,
+  cannotReachRealLimit,
+  MiB,
+  withStringLimit,
+  withURLParserLimit,
+} from "../../web/url/string-limit";
 
 describe("pathToFileURL", () => {
   it("should convert a path to a file url", () => {
@@ -125,5 +131,9 @@ describe("fileURLToPath", () => {
   // WTF gives the null string for this path too, and it is not too long. On Windows the escape decodes to U+FFFD.
   it.skipIf(isWindows)("a path with an escape that is not UTF-8 is the empty string", () => {
     expect(fileURLToPath("file:///%ff")).toBe("");
+    // A long one, with the limit of a string lowered to less than its length.
+    withStringLimit(MiB, () => {
+      expect(fileURLToPath("file:///%ff" + Buffer.alloc(600_000, "a").toString())).toBe("");
+    });
   });
 });
