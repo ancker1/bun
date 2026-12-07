@@ -203,6 +203,14 @@ export const setSyntheticAllocationLimitForTesting: (limit: number) => number = 
   "setSyntheticAllocationLimitForTesting",
 );
 
+// Lowers the number of characters that WTF's URL parser writes for one URL (2 ** 31 - 1), so that a test of a URL that
+// is too long for a string needs no gigabytes. It is for the process: pass 2 ** 31 - 1 to put the real limit back.
+export const setURLParserOutputLimitForTesting: (limit: number) => void = $newCppFunction(
+  "InternalForTesting.cpp",
+  "jsFunction_setURLParserOutputLimit",
+  1,
+);
+
 // Shrink the markdown parser's block-metadata cap (in bytes) so its
 // `TooManyBlocks` error is reachable without 4 GiB of input. The cap can only
 // be lowered, never raised past the real limit. Returns the previous value so

@@ -11,6 +11,7 @@
 #include "webcore/WebSocket.h"
 #include "node/JSNodeHTTPServerSocket.h"
 #include <wtf/StackTrace.h>
+#include <wtf/URLParser.h>
 #include <wtf/text/AtomStringImpl.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringImpl.h>
@@ -85,6 +86,18 @@ JSC_DEFINE_HOST_FUNCTION(jsFunction_isASANEnabled, (JSC::JSGlobalObject * global
 #else
     return JSValue::encode(jsBoolean(false));
 #endif
+}
+
+// Lowers the number of characters that WTF's URL parser writes for one URL, for the process. A URL that needs more is
+// the null URL, as at the real limit of 2 ** 31 - 1.
+JSC_DEFINE_HOST_FUNCTION(jsFunction_setURLParserOutputLimit, (JSC::JSGlobalObject * globalObject, JSC::CallFrame* callFrame))
+{
+    auto& vm = JSC::getVM(globalObject);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    uint32_t limit = callFrame->argument(0).toUInt32(globalObject);
+    RETURN_IF_EXCEPTION(scope, {});
+    WTF::URLParser::setMaximumOutputLengthForTesting(limit);
+    return JSValue::encode(jsUndefined());
 }
 
 JSC_DEFINE_HOST_FUNCTION(jsFunction_heapProfilerHasSnapshot, (JSC::JSGlobalObject * globalObject, JSC::CallFrame* callFrame))

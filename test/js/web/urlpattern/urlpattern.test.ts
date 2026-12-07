@@ -3,6 +3,7 @@
 import { setSyntheticAllocationLimitForTesting } from "bun:internal-for-testing";
 import { describe, expect, test } from "bun:test";
 import { bunEnv, bunExe } from "harness";
+import { cannotHoldGigabyteString, outcome, outOfMemory, repeated, withURLParserLimit } from "../url/string-limit";
 import testData from "./urlpatterntestdata.json";
 
 const kComponents = ["protocol", "username", "password", "hostname", "port", "pathname", "search", "hash"] as const;
@@ -440,6 +441,71 @@ describe("URLPattern", () => {
       stdout: "RangeError Out of memory\n".repeat(3) + "false false false\n",
       stderr: "",
       exitCode: 0,
+    });
+  });
+
+  // The URL parser of WTF gives the null URL for a URL that it writes to more characters than a string holds. The
+  // process aborted in the parser before. These tests lower the parser's limit to 1,000 characters. Each U+00E9 is six
+  // characters in a URL.
+  describe("a component that the URL parser makes too long", () => {
+    const tooLong = repeated(200);
+    const fits = repeated(100);
+
+    test("an input does not match", () => {
+      const any = new URLPattern({});
+      withURLParserLimit(1000, () => {
+        expect({
+          search: any.test({ search: tooLong }),
+          hash: any.test({ hash: tooLong }),
+          string: any.test("http://a/?" + tooLong),
+          relative: any.test("?" + tooLong, "http://a/"),
+          exec: any.exec({ search: tooLong }),
+          fits: any.test({ search: fits, hash: fits }),
+        }).toEqual({ search: false, hash: false, string: false, relative: false, exec: null, fits: true });
+      });
+    });
+
+    test("a pattern throws a RangeError", () => {
+      withURLParserLimit(1000, () => {
+        expect({
+          search: outcome(() => void new URLPattern({ search: tooLong })),
+          hash: outcome(() => void new URLPattern({ hash: tooLong })),
+          string: outcome(() => void new URLPattern("http://a/?" + tooLong)),
+          fits: new URLPattern({ search: fits }).test({ search: fits }),
+        }).toEqual({ search: outOfMemory, hash: outOfMemory, string: outOfMemory, fits: true });
+      });
+    });
+  });
+
+  // WTF's URL setters give the null URL for a component that is longer than a string can be once percent-encoded. The
+  // process aborted before WTF did that. The limit of the setters cannot be lowered, so the component here is 1 GB.
+  test.skipIf(cannotHoldGigabyteString)("an input component that is too long for a URL does not match", async () => {
+    await using proc = Bun.spawn({
+      cmd: [
+        bunExe(),
+        "-e",
+        `
+          // Each U+00E9 is six characters in a path, a user name or a password.
+          const long = Buffer.alloc(2 ** 30, 0xe9).toString("latin1");
+          const any = new URLPattern({});
+          console.log(JSON.stringify({
+            pathname: any.test({ pathname: "/" + long }),
+            username: any.test({ username: long }),
+            password: any.test({ password: long }),
+            short: any.test({ pathname: "/p", username: "u", password: "p" }),
+          }));
+        `,
+      ],
+      env: bunEnv,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([proc.stdout.text(), proc.stderr.text(), proc.exited]);
+    expect({ stdout, stderr, exitCode, signalCode: proc.signalCode }).toEqual({
+      stdout: JSON.stringify({ pathname: false, username: false, password: false, short: true }) + "\n",
+      stderr: "",
+      exitCode: 0,
+      signalCode: null,
     });
   });
 });

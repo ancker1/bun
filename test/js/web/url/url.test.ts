@@ -4,7 +4,17 @@ import assert from "node:assert";
 import { resolveObjectURL } from "node:buffer";
 import fs from "node:fs";
 import util from "node:util";
-import { cannotReachRealLimit, MiB, outcome, outOfMemory, repeated, withStringLimit } from "./string-limit";
+import {
+  cannotHoldGigabyteString,
+  cannotHoldLongestString,
+  cannotReachRealLimit,
+  MiB,
+  outcome,
+  outOfMemory,
+  repeated,
+  withStringLimit,
+  withURLParserLimit,
+} from "./string-limit";
 
 describe("url", () => {
   it("URL throws", () => {
@@ -927,6 +937,149 @@ describe("url.searchParams that do not fit in the URL", () => {
       signalCode: null,
     });
   });
+});
+
+// For a case at the real limit of a string: it holds a string of 1 GB or more, and it aborted the process before.
+async function runAtTheRealLimit(script: string) {
+  await using proc = Bun.spawn({
+    cmd: [
+      bunExe(),
+      "-e",
+      `const outcome = fn => { try { return fn()?.length; } catch (e) { return e.name + ": " + e.message; } };` +
+        script,
+    ],
+    env: bunEnv,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([proc.stdout.text(), proc.stderr.text(), proc.exited]);
+  return { stdout, stderr, exitCode, signalCode: proc.signalCode };
+}
+
+// WTF's URL setters give the null URL for a URL that is longer than a string can be (2 ** 31 - 1 characters), and so
+// does its parser for "http://host" with no room for the "/". Each of these aborted the process before WTF did that.
+// This limit cannot be lowered for a test.
+describe("a URL that is too long for a string", () => {
+  test.skipIf(cannotHoldGigabyteString)("a setter throws a RangeError and changes nothing", async () => {
+    expect(
+      await runAtTheRealLimit(`
+        // Each U+00E9 is six characters in a path, a user name or a password.
+        const long = Buffer.alloc(2 ** 30, 0xe9).toString("latin1");
+        const url = new URL("http://u:p@h:8/p?x=1#f");
+        const params = url.searchParams;
+        const pathname = outcome(() => void (url.pathname = long));
+        const username = outcome(() => void (url.username = long));
+        const password = outcome(() => void (url.password = long));
+        console.log(JSON.stringify({ pathname, username, password, href: url.href, pairs: [...params] }));
+      `),
+    ).toEqual({
+      stdout:
+        JSON.stringify({
+          pathname: "RangeError: Out of memory",
+          username: "RangeError: Out of memory",
+          password: "RangeError: Out of memory",
+          href: "http://u:p@h:8/p?x=1#f",
+          pairs: [["x", "1"]],
+        }) + "\n",
+      stderr: "",
+      exitCode: 0,
+      signalCode: null,
+    });
+  });
+
+  test.skipIf(cannotHoldLongestString)(
+    "new URL() and href= throw a RangeError for a URL with no room for its path",
+    async () => {
+      expect(
+        await runAtTheRealLimit(`
+          // The parser adds a "/" to "http://host", and this host leaves no room for it.
+          const longest = "http://" + Buffer.alloc(2 ** 31 - 8, "a").toString("latin1");
+          const url = new URL("http://h/");
+          console.log(JSON.stringify({
+            constructor: outcome(() => new URL(longest)),
+            href: outcome(() => void (url.href = longest)),
+            after: url.href,
+          }));
+        `),
+      ).toEqual({
+        stdout:
+          JSON.stringify({
+            constructor: "RangeError: Out of memory",
+            href: "RangeError: Out of memory",
+            after: "http://h/",
+          }) + "\n",
+        stderr: "",
+        exitCode: 0,
+        signalCode: null,
+      });
+    },
+  );
+});
+
+// The URL parser of WTF gives the null URL for a URL that it writes to more characters than a string holds. The
+// process aborted in the parser before. These tests lower the parser's limit to 1,000 characters.
+describe("a URL that the parser makes too long for a string", () => {
+  const limit = 1000;
+  // Each U+00E9 is six characters in a URL.
+  const tooLong = repeated(200);
+  const fits = repeated(100);
+
+  test("the constructor throws a RangeError", () => {
+    withURLParserLimit(limit, () => {
+      expect({
+        query: outcome(() => new URL("http://a/?" + tooLong).href),
+        path: outcome(() => new URL("http://a/" + tooLong).href),
+        fragment: outcome(() => new URL("http://a/#" + tooLong).href),
+        relative: outcome(() => new URL("?" + tooLong, "http://a/").href),
+        fits: outcome(() => new URL("http://a/?" + fits).href),
+      }).toEqual({ query: outOfMemory, path: outOfMemory, fragment: outOfMemory, relative: outOfMemory, fits: 610 });
+    });
+  });
+
+  test("canParse() is false and parse() is null", () => {
+    withURLParserLimit(limit, () => {
+      expect({
+        canParse: URL.canParse("http://a/?" + tooLong),
+        canParseRelative: URL.canParse("?" + tooLong, "http://a/"),
+        parse: URL.parse("http://a/?" + tooLong),
+        fits: URL.canParse("http://a/?" + fits),
+      }).toEqual({ canParse: false, canParseRelative: false, parse: null, fits: true });
+    });
+  });
+
+  test("a setter throws a RangeError and changes nothing", () => {
+    const url = new URL("http://u:p@h:8/p?x=1#f");
+    const params = url.searchParams;
+    withURLParserLimit(limit, () => {
+      expect({
+        href: outcome(() => void (url.href = "http://a/?" + tooLong)),
+        search: outcome(() => void (url.search = tooLong)),
+        hash: outcome(() => void (url.hash = tooLong)),
+      }).toEqual({ href: outOfMemory, search: outOfMemory, hash: outOfMemory });
+    });
+    expect({ href: url.href, pairs: [...params] }).toEqual({ href: "http://u:p@h:8/p?x=1#f", pairs: [["x", "1"]] });
+  });
+
+  test("import.meta.resolve() throws a RangeError", () => {
+    withURLParserLimit(limit, () => {
+      expect(outcome(() => import.meta.resolve("./" + tooLong))).toEqual(outOfMemory);
+      expect(import.meta.resolve("./" + fits)).toBe(new URL("./" + fits, import.meta.url).href);
+    });
+  });
+
+  // The process commits 3 GB. Windows commits the memory of each step of the buffer, which is more.
+  test.skipIf(cannotReachRealLimit || (isWindows && cannotHoldLongestString))(
+    "the constructor throws a RangeError at the real limit",
+    async () => {
+      expect(
+        await runAtTheRealLimit(`
+          // Each U+4E2D is nine characters in a URL.
+          const query = Buffer.alloc(2 * 240e6, String.fromCharCode(0x4e2d), "utf16le").toString("utf16le");
+          console.log(outcome(() => new URL("http://a/?" + query)));
+        `),
+      ).toEqual({ stdout: "RangeError: Out of memory\n", stderr: "", exitCode: 0, signalCode: null });
+    },
+  );
 });
 
 describe("object URL prefix check", () => {
