@@ -1868,6 +1868,18 @@ impl<const SSL: bool, const DEBUG: bool> NewServer<SSL, DEBUG> {
         Ok(JSValue::NULL)
     }
 
+    /// `http.Server#address()`: one `getsockname()` and a new object per call, as in Node.js. A link-local
+    /// address has its zone.
+    pub(crate) fn node_address(&self, cx: &mut JsScope<'_>) -> JsResult<JSValue> {
+        match self
+            .listener()
+            .and_then(|listener| listener.local_endpoint())
+        {
+            Some(addr) => SocketAddress::node_dto(cx.global(), addr),
+            None => self.get_address(cx),
+        }
+    }
+
     pub(crate) fn get_url(&self, cx: &mut JsScope<'_>) -> JsResult<JSValue> {
         let global = cx.global();
         bun_string_jsc::to_jsdomurl(&self.get_url_as_string(), global)

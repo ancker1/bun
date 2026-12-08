@@ -1216,6 +1216,7 @@ impl Tag {
     #[cfg(not(windows))]
     pub(crate) const getifaddrs: Tag = Tag(116);
     pub(crate) const socket: Tag = Tag(117);
+    pub(crate) const getpeername: Tag = Tag(118);
     // `inotify_init1`/`inotify_add_watch` fold under the generic `.watch`
     // tag; `INotifyWatcher.rs` spells it `.inotify`. Alias to `.watch`
     // so the JS-facing `err.syscall == "watch"` string stays node-compatible.
@@ -1223,7 +1224,7 @@ impl Tag {
     /// The tag name — spelling is frozen (JS-facing
     /// `err.syscall` string; node-compat code matches on it).
     pub fn name(self) -> &'static str {
-        const NAMES: [&str; 118] = [
+        const NAMES: [&str; 119] = [
             "TODO",
             "dup",
             "access",
@@ -1343,6 +1344,7 @@ impl Tag {
             "getsockname",
             "getifaddrs",
             "socket",
+            "getpeername",
         ];
         NAMES.get(self.0 as usize).copied().unwrap_or("unknown")
     }
@@ -6825,6 +6827,7 @@ pub mod posix {
 // ──────────────────────────────────────────────────────────────────────────
 pub mod net {
     use crate::{Fd, Maybe, Tag};
+    use bun_core::ip_address::IpText;
     use bun_core::vec::BorrowedCursor;
     use core::ffi::c_int;
     use core::fmt;
@@ -6836,8 +6839,8 @@ pub mod net {
     mod sock {
         pub(super) use crate::err_with;
         pub(super) use libc::{
-            AF_INET, AF_INET6, bind, connect, getsockname, recvfrom, setsockopt, sockaddr_storage,
-            socklen_t,
+            AF_INET, AF_INET6, bind, connect, getpeername, getsockname, recvfrom, setsockopt,
+            sockaddr_storage, socklen_t,
         };
     }
     #[cfg(windows)]
@@ -6845,8 +6848,8 @@ pub mod net {
         use crate::windows::Win32Error;
         use crate::{Error, Tag};
         pub(super) use bun_windows_sys::ws2_32::{
-            AF_INET, AF_INET6, bind, connect, getsockname, recvfrom, setsockopt, sockaddr_storage,
-            socklen_t,
+            AF_INET, AF_INET6, bind, connect, getpeername, getsockname, recvfrom, setsockopt,
+            sockaddr_storage, socklen_t,
         };
 
         pub(super) fn err_with(tag: Tag) -> Error {
@@ -7165,6 +7168,17 @@ pub mod net {
         Ok(Address { any })
     }
 
+    pub fn getpeername(fd: Fd) -> Maybe<Address> {
+        let mut any: sockaddr_storage = bun_core::ffi::zeroed();
+        let mut len = size_of::<sockaddr_storage>() as socklen_t;
+        // SAFETY: getpeername(2) writes at most `len` bytes into `any`.
+        if unsafe { sock::getpeername(fd.native() as _, (&raw mut any).cast(), &raw mut len) } != 0
+        {
+            return Err(err_with(Tag::getpeername));
+        }
+        Ok(Address { any })
+    }
+
     pub fn setsockopt_int(fd: Fd, level: c_int, name: c_int, value: c_int) -> Maybe<()> {
         let (value, len) = (&raw const value, size_of::<c_int>() as socklen_t);
         // SAFETY: setsockopt(2) reads at most `len` bytes, too few for an option that holds a pointer.
@@ -7195,11 +7209,74 @@ pub mod net {
         Ok(Address { any })
     }
 
+    /// The address of a socket address as `AddressToJS` of Node.js prints it: the text of `inet_ntop()`, and for a
+    /// link-local IPv6 address with a scope id also `%` and the name of the interface. The index of the interface
+    /// stands in for its name on Windows, and where the interface has none.
+    /// https://github.com/nodejs/node/blob/v26.3.0/src/tcp_wrap.cc#L520-L596
+    #[derive(Clone, Copy)]
+    pub struct ZonedIpText {
+        bytes: [u8; Self::MAX_LEN],
+        len: u8,
+    }
+
+    impl ZonedIpText {
+        /// The name of an interface, or a `u32`.
+        const MAX_ZONE_LEN: usize = 15;
+        pub const MAX_LEN: usize = IpText::MAX_LEN + "%".len() + Self::MAX_ZONE_LEN;
+
+        pub fn new(addr: SocketAddr) -> Self {
+            let mut text = Self {
+                bytes: [0; Self::MAX_LEN],
+                len: 0,
+            };
+            text.push(&IpText::new(addr.ip()));
+            if let SocketAddr::V6(v6) = addr
+                && v6.scope_id() != 0
+                && v6.ip().is_unicast_link_local()
+            {
+                text.push(b"%");
+                text.push_zone(v6.scope_id());
+            }
+            text
+        }
+
+        fn push_zone(&mut self, scope_id: u32) {
+            #[cfg(unix)]
+            {
+                const { assert!(libc::IF_NAMESIZE - 1 <= ZonedIpText::MAX_ZONE_LEN) };
+                let mut name = [0u8; libc::IF_NAMESIZE];
+                if let Some(name) = if_indextoname(scope_id, &mut name) {
+                    return self.push(name);
+                }
+            }
+            // Node.js throws here. A getter must not: `net.Server` reads the address of a peer on its own.
+            use std::io::Write as _;
+            let mut unwritten = &mut self.bytes[usize::from(self.len)..];
+            let capacity = unwritten.len();
+            let _ = write!(unwritten, "{scope_id}");
+            self.len += (capacity - unwritten.len()) as u8;
+        }
+
+        fn push(&mut self, bytes: &[u8]) {
+            let len = usize::from(self.len);
+            self.bytes[len..len + bytes.len()].copy_from_slice(bytes);
+            self.len += bytes.len() as u8;
+        }
+    }
+
+    impl core::ops::Deref for ZonedIpText {
+        type Target = [u8];
+
+        fn deref(&self) -> &[u8] {
+            &self.bytes[..usize::from(self.len)]
+        }
+    }
+
     #[cfg(unix)]
     pub use posix_impl::*;
     #[cfg(unix)]
     mod posix_impl {
-        use super::{Address, sockaddr_storage};
+        use super::Address;
         use crate::{Fd, Maybe, Tag, err_with, safe_libc};
         use bun_core::ZStr;
         use core::ffi::{c_int, c_uint};
@@ -7240,10 +7317,7 @@ pub mod net {
         }
 
         pub fn is_connected(fd: Fd) -> bool {
-            let mut peer: sockaddr_storage = bun_core::ffi::zeroed();
-            let mut len = size_of::<sockaddr_storage>() as socklen_t;
-            // SAFETY: getpeername(2) writes at most `len` bytes into `peer`.
-            unsafe { libc::getpeername(fd.native(), (&raw mut peer).cast(), &raw mut len) == 0 }
+            super::getpeername(fd).is_ok()
         }
 
         /// 0 if no interface has that name.

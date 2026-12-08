@@ -874,24 +874,6 @@ unsigned int us_get_remote_address_info(char *buf, struct us_socket_t *s, int *p
     return length;
 }
 
-unsigned int us_get_local_address_info(char *buf, struct us_socket_t *s, int *port)
-{
-    struct bsd_addr_t addr;
-    if (bsd_local_addr(us_poll_fd(&s->p), &addr)) {
-        return 0;
-    }
-
-    int length = bsd_addr_get_ip_length(&addr);
-    if (!length) {
-        return 0;
-    }
-
-    memcpy(buf, bsd_addr_get_ip(&addr), length);
-    *port = bsd_addr_get_port(&addr);
-
-    return length;
-}
-
 void us_socket_nodelay(struct us_socket_t *s, int enabled) {
     if (!us_socket_is_shut_down(s)) {
         bsd_socket_nodelay(us_poll_fd((struct us_poll_t *) s), enabled);

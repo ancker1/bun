@@ -3744,6 +3744,33 @@ pub(crate) fn has_pending_read(socket: SocketHandle<'_>) -> bool {
     }
 }
 
+/// node:net's `_getsockname()`: `{ address, family, port }`, or `undefined` for a handle with no IP address.
+pub(crate) fn get_sock_name(cx: &mut JsScope<'_>, socket: SocketHandle<'_>) -> JsResult<JSValue> {
+    let addr = match socket {
+        SocketHandle::Tcp(this) => this.socket.get().local_endpoint(),
+        SocketHandle::Tls(this) => this.socket.get().local_endpoint(),
+        SocketHandle::Ignored(_) => None,
+    };
+    node_name(cx, addr)
+}
+
+/// node:net's `_getpeername()`, as [`get_sock_name`].
+pub(crate) fn get_peer_name(cx: &mut JsScope<'_>, socket: SocketHandle<'_>) -> JsResult<JSValue> {
+    let addr = match socket {
+        SocketHandle::Tcp(this) => this.socket.get().remote_endpoint(),
+        SocketHandle::Tls(this) => this.socket.get().remote_endpoint(),
+        SocketHandle::Ignored(_) => None,
+    };
+    node_name(cx, addr)
+}
+
+fn node_name(cx: &mut JsScope<'_>, addr: Option<core::net::SocketAddr>) -> JsResult<JSValue> {
+    match addr {
+        Some(addr) => crate::socket::SocketAddress::node_dto(cx.global(), addr),
+        None => Ok(JSValue::UNDEFINED),
+    }
+}
+
 pub(crate) fn create_socket_pair(cx: &mut JsScope<'_>) -> JsResult<[c_int; 2]> {
     jsc::mark_binding!();
     let global = cx.global();

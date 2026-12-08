@@ -1049,35 +1049,20 @@ impl PostgresSQLConnection {
             return false;
         };
 
-        // The address of the peer: its name can resolve to another server by now.
-        let mut hostname = [0u8; 46];
-        let mut hostname_len = 0;
-        let mut port = 0;
-        if handshake.strings.path().is_empty() {
-            let mut address = [0u8; 16];
-            let (peer, peer_port) = match socket {
-                Socket::SocketTcp(tcp) => (tcp.remote_address(&mut address), tcp.remote_port()),
-                Socket::SocketTls(tls) => (tls.remote_address(&mut address), tls.remote_port()),
+        // The address of the peer: its name can resolve to another server by now. A link-local peer needs its zone.
+        let peer = if handshake.strings.path().is_empty() {
+            let peer = match socket {
+                Socket::SocketTcp(tcp) => tcp.remote_endpoint(),
+                Socket::SocketTls(tls) => tls.remote_endpoint(),
             };
-            let (Some(peer), Some(peer_port)) = (peer, peer_port) else {
-                return false;
-            };
-            let ip: std::net::IpAddr = match *peer {
-                [a, b, c, d] => std::net::Ipv4Addr::new(a, b, c, d).into(),
-                _ => match <[u8; 16]>::try_from(peer) {
-                    Ok(v6) => std::net::Ipv6Addr::from(v6).into(),
-                    Err(_) => return false,
-                },
-            };
-            use std::io::Write as _;
-            let mut unwritten = &mut hostname[..];
-            if write!(unwritten, "{ip}").is_err() {
+            if peer.is_none() {
                 return false;
             }
-            let unwritten = unwritten.len();
-            hostname_len = hostname.len() - unwritten;
-            port = i32::from(peer_port);
-        }
+            peer
+        } else {
+            None
+        };
+        let hostname = peer.map(bun_sys::net::ZonedIpText::new);
 
         // SAFETY: the socket of a session is in a group of its context.
         let groups = unsafe { SocketGroups::of(raw) };
@@ -1086,8 +1071,8 @@ impl PostgresSQLConnection {
             self.global(),
             group,
             ConnectParams {
-                hostname: &hostname[..hostname_len],
-                port,
+                hostname: hostname.as_deref().unwrap_or_default(),
+                port: peer.map_or(0, |peer| i32::from(peer.port())),
                 strings: ConnectionStrings::new(b"", b"", b"", b"", b"", handshake.strings.path()),
                 secure: self.secure.clone(),
                 tls_config: Rc::clone(&self.tls_config),

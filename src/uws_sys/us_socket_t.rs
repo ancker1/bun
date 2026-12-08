@@ -1,6 +1,6 @@
 use core::ffi::{c_char, c_int, c_uint, c_void};
 use core::marker::PhantomData;
-use core::net::{IpAddr, SocketAddr};
+use core::net::SocketAddr;
 use core::ptr::{self, NonNull};
 
 use bun_boringssl_sys::OwnedSslCtx;
@@ -221,22 +221,16 @@ impl us_socket_t {
 
     /// One `getsockname()`. `None` when it fails or the address is no IP address.
     pub(crate) fn local_endpoint(&self) -> Option<SocketAddr> {
-        self.endpoint(c::us_get_local_address_info)
+        bun_sys::net::getsockname(self.get_fd())
+            .ok()?
+            .to_socket_addr()
     }
 
     /// One `getpeername()`. `None` when it fails or the address is no IP address.
     pub(crate) fn remote_endpoint(&self) -> Option<SocketAddr> {
-        self.endpoint(c::us_get_remote_address_info)
-    }
-
-    fn endpoint(&self, get_address_info: c::GetAddressInfo) -> Option<SocketAddr> {
-        let (mut ip, mut port) = ([0; 16], 0);
-        let ip = match get_address_info(&mut ip, self, &mut port) {
-            4 => IpAddr::from(*ip.first_chunk::<4>()?),
-            16 => IpAddr::from(ip),
-            _ => return None,
-        };
-        Some(SocketAddr::new(ip, u16::try_from(port).ok()?))
+        bun_sys::net::getpeername(self.get_fd())
+            .ok()?
+            .to_socket_addr()
     }
 
     pub(crate) fn set_timeout(&self, seconds: u32) {
@@ -484,9 +478,6 @@ impl us_socket_t {
 pub(crate) mod c {
     use super::*;
 
-    pub(super) type GetAddressInfo =
-        extern "C" fn(&mut [u8; 16], &us_socket_t, &mut c_int) -> c_uint;
-
     // Every C-side decl takes `us_socket_r` (= `us_socket_t* nonnull_arg`), so
     // mirror that here — passing null is UB and the typed methods above never do.
     // Shims whose only pointer argument is the
@@ -509,17 +500,6 @@ pub(crate) mod c {
             buf: *mut u8,
             length: *mut i32,
         );
-        // Both write an `in_addr` or an `in6_addr` to `buf`.
-        pub(super) safe fn us_get_remote_address_info(
-            buf: &mut [u8; 16],
-            s: &us_socket_t,
-            port: &mut c_int,
-        ) -> c_uint;
-        pub(super) safe fn us_get_local_address_info(
-            buf: &mut [u8; 16],
-            s: &us_socket_t,
-            port: &mut c_int,
-        ) -> c_uint;
         pub(super) safe fn us_socket_timeout(s: &us_socket_t, seconds: c_uint);
         pub(super) safe fn us_socket_nodelay(s: &us_socket_t, enable: c_int);
         pub(super) safe fn us_socket_set_tos(s: &us_socket_t, tos: c_int) -> c_int;

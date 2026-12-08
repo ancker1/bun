@@ -818,6 +818,7 @@ dependencies = [
  "bun_jsc",
  "bun_opaque",
  "bun_ptr",
+ "bun_sys",
  "bun_uws",
  "bun_uws_sys",
  "bun_websocket",
@@ -2037,6 +2038,7 @@ dependencies = [
  "bun_jsc",
  "bun_ptr",
  "bun_sql",
+ "bun_sys",
  "bun_uws",
  "scopeguard",
 ]
@@ -2218,6 +2220,7 @@ dependencies = [
  "bun_opaque",
  "bun_paths",
  "bun_ptr",
+ "bun_sys",
  "bun_websocket",
  "bun_windows_sys",
  "libc",

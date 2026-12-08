@@ -7,7 +7,7 @@
 
 use core::ffi::c_int;
 use core::mem::{self, MaybeUninit};
-use core::net::{IpAddr, Ipv4Addr};
+use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use bun_core::ip_address::{self, IpText};
 use bun_core::{CStrRef, String as BunString, strings};
@@ -408,6 +408,38 @@ impl SocketAddress {
             is_ipv6,
         ))
     }
+
+    /// `{ address, family, port }` of an address that the kernel returned, as `AddressToJS` of Node.js builds it:
+    /// a link-local address has its zone.
+    pub(crate) fn node_dto(global: &JSGlobalObject, addr: SocketAddr) -> JsResult<JSValue> {
+        Ok(JSSocketAddressDTO__create(
+            global,
+            Self::node_address(global, addr)?,
+            addr.port(),
+            addr.is_ipv6(),
+        ))
+    }
+
+    /// `AddressToJS(env, addr, out)` of Node.js: sets `address`, `family` and `port` of the object `out`.
+    pub(crate) fn assign_node_dto(
+        global: &JSGlobalObject,
+        out: JSValue,
+        addr: SocketAddr,
+    ) -> JsResult<()> {
+        bun_jsc::cpp::JSSocketAddressDTO__assign(
+            global,
+            out,
+            Self::node_address(global, addr)?,
+            JSValue::js_number(f64::from(addr.port())),
+            addr.is_ipv6(),
+        )
+    }
+
+    /// The `address` of [`Self::node_dto`]. The name of an interface is UTF-8 here, as `os.networkInterfaces()`
+    /// reads it. Node.js reads Latin-1.
+    pub(crate) fn node_address(global: &JSGlobalObject, addr: SocketAddr) -> JsResult<JSValue> {
+        bun_string_jsc::create_utf8_for_js(global, &bun_sys::net::ZonedIpText::new(addr))
+    }
 }
 
 unsafe extern "C" {
@@ -798,18 +830,23 @@ pub(crate) extern "C" fn Bun__parseIpAddress(
     let (Some(host), Some(out)) = (host, out) else {
         return 0;
     };
-    let bytes = host.to_cstr().to_bytes();
-    let Some(ip) = bun_core::ip_address::to_ip_address(bytes) else {
+    let Some(addr) = parse_ip_address(host.to_cstr().to_bytes(), port) else {
         return 0;
     };
-    let mut addr = bun_sys::net::Address::from_ip(ip, port);
-    if ip.is_ipv6() {
-        if let Some(pct) = strings::index_of_char_usize(bytes, b'%') {
-            addr.set_scope_id(scope_index(&bytes[pct + 1..]));
-        }
-    }
     out.write(addr.into_storage());
     1
+}
+
+/// [`Bun__parseIpAddress`] for Rust: `None` when `host` is a name.
+pub(crate) fn parse_ip_address(host: &[u8], port: u16) -> Option<bun_sys::net::Address> {
+    let ip = bun_core::ip_address::to_ip_address(host)?;
+    let mut addr = bun_sys::net::Address::from_ip(ip, port);
+    if ip.is_ipv6() {
+        if let Some(pct) = strings::index_of_char_usize(host, b'%') {
+            addr.set_scope_id(scope_index(&host[pct + 1..]));
+        }
+    }
+    Some(addr)
 }
 
 /// Replaces the octets at the start of `buffer` with their NUL-terminated text, and returns its length.
@@ -848,6 +885,24 @@ pub(crate) fn scope_index(zone: &[u8]) -> u32 {
         idx = idx.wrapping_mul(10).wrapping_add((b - b'0') as u32);
     }
     idx
+}
+
+pub(crate) mod testing_apis {
+    use super::*;
+
+    /// `{ address, family, port }` as a `node:*` socket prints the kernel address `host`:`port`. A `%zone` sets the
+    /// scope id.
+    pub(crate) fn format_socket_address(
+        cx: &mut JsScope<'_>,
+        host: &[u8],
+        port: u16,
+    ) -> JsResult<JSValue> {
+        let global = cx.global();
+        let Some(addr) = parse_ip_address(host, port).and_then(|addr| addr.to_socket_addr()) else {
+            return Err(global.throw_invalid_arguments(format_args!("Expected an IP address")));
+        };
+        SocketAddress::node_dto(global, addr)
+    }
 }
 
 pub(crate) mod inet {

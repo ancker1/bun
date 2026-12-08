@@ -243,7 +243,7 @@ fn number(event: RequestEvent) -> JSValue {
 
 fn ip_to_js(global: &JSGlobalObject, address: Option<SocketAddr>) -> JsResult<JSValue> {
     match address {
-        Some(address) => BunString::create_format(format_args!("{}", address.ip())).into_js(global),
+        Some(address) => crate::socket::SocketAddress::node_address(global, address),
         None => Ok(JSValue::UNDEFINED),
     }
 }

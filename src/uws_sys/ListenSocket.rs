@@ -21,6 +21,11 @@ impl ListenSocket {
         self.0.local_port()
     }
 
+    /// One `getsockname()`. `None` when it fails, and for a listener on a path.
+    pub fn local_endpoint(&self) -> Option<core::net::SocketAddr> {
+        self.0.local_endpoint()
+    }
+
     pub fn fd(&self) -> Fd {
         self.0.get_fd()
     }

@@ -1788,7 +1788,7 @@ fn write_remote_address(
     let Some(remote) = remote else {
         return false;
     };
-    *address = BunString::create_format(format_args!("{}", remote.ip()));
+    *address = BunString::clone_utf8(&bun_sys::net::ZonedIpText::new(remote));
     *port = remote.port();
     *is_ipv6 = remote.is_ipv6();
     true
